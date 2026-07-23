@@ -1,0 +1,26 @@
+# .NET
+**/bin/
+**/obj/
+*.user
+
+# Node
+node_modules/
+dist/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Secrets
+appsettings.*.local.json
+
+# ML models
+*.onnx
+
+# OS
+Thumbs.db
+.DS_Store

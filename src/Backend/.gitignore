@@ -1,0 +1,39 @@
+## .NET / ASP.NET Core
+bin/
+obj/
+publish/
+
+## User-specific settings
+*.user
+*.rsuser
+*.suo
+*.sln.docstates
+
+## Build results
+[Dd]ebug/
+[Rr]elease/
+
+## NuGet
+*.nupkg
+**/[Pp]ackages/*
+!**/[Pp]ackages/build/
+
+## IDE
+.vs/
+.vscode/
+.idea/
+*.swp
+*.swo
+
+## OS files
+Thumbs.db
+.DS_Store
+
+## Logs (logs are stored outside the project per infrastructure-design.md)
+*.log
+
+## Secrets - NEVER commit connection strings with real passwords
+appsettings.*.local.json
+
+## ML model files (large binaries) - see ChardPhotoEditor.Infrastructure/Models/README.md
+*.onnx
