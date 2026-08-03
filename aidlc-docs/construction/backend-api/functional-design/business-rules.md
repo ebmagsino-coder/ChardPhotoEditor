@@ -85,7 +85,11 @@ mutates the manual `Adjustments` dictionary at all. Instead:
 - BR15.5 Undo/redo of `ApplyPreset` and `SetPresetIntensity` follow the same delta-based history model (BR7) as before, now storing intensity transitions instead of adjustment-value transitions.
 - BR15.6 Manually moving an adjustment slider while a preset is applied has no special interaction with the preset — it simply changes the "manual" baseline that the preset blends from/to.
 
-### BR14: Advanced Preset Content (Design Delegated to Implementation)
-- BR14.1 Per user's explicit delegation, the following additional built-in presets are added with adjustment values designed to match their named aesthetic: multiple "Japan"-themed presets (e.g., "Tokyo Nights", "Kyoto Serenity", "Sakura"), "Matte", and cinematic/dramatic-themed presets (e.g., "Cinematic", "Dramatic Noir").
-- BR14.2 These presets only set values for the adjustment types relevant to their look (partial-overwrite model, BR4.1) — they are not required to touch every adjustment type.
-- BR14.3 None of the new presets use `PortraitBlur` (a per-photo, subject-dependent adjustment not suited to a one-size-fits-all preset default) unless a future story specifically requests it.
+### BR14: Researched Built-In Preset Catalog
+- BR14.1 The built-in catalog contains exactly 15 balanced, original ChardPhotoEditor looks: Clean Pop, Bright and Airy, Soft Portrait, Golden Hour, Alpine Crisp, Coastal Cool, Cinematic Teal, Moody Ember, Analog Fade, Vintage Grain, Classic Monochrome, Noir Contrast, Tokyo Neon, Kyoto Quiet, and Sakura Pastel.
+- BR14.2 Preset definitions are selective maps: only adjustments that contribute to the intended look are included. Omitted adjustments continue to use the user's manual value under BR15 blending.
+- BR14.3 Built-in preset values must use recognized `AdjustmentType` names, remain within each type's range, have unique IDs and names, and never include `PortraitBlur` because that effect is subject-dependent.
+- BR14.4 Catalog aesthetics and values are original to ChardPhotoEditor. Public photography/editing sources may inform visual principles and category coverage, but proprietary preset files, LUTs, XMP definitions, and protected parameter sets must not be copied.
+- BR14.5 The catalog migration must be transactional, idempotent, restricted to built-in rows, and paired with a rollback path that restores the pre-migration built-in catalog. Custom user presets must never be changed.
+- BR14.6 Browser preview and server export must implement every adjustment used by a built-in preset with equivalent direction and bounded visual tolerance. Identical inputs must remain deterministic.
+- BR14.7 The authoritative catalog rationale and source provenance are documented in `aidlc-docs/construction/preset-improvement/preset-research.md`.

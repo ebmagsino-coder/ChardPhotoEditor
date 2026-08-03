@@ -73,6 +73,17 @@ public sealed class PhotosController : ControllerBase
         return File(thumbnail, "image/jpeg");
     }
 
+    /// <summary>Get the full-resolution original image for canvas preview rendering.</summary>
+    [HttpGet("{photoId:guid}/original")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetOriginal(Guid photoId, CancellationToken ct)
+    {
+        var userId = HttpContext.GetUserId();
+        var photo = await _service.GetPhotoAsync(userId, photoId, ct);
+        return File(photo.OriginalImageData, photo.OriginalContentType);
+    }
+
     /// <summary>Delete a photo (LIB-3).</summary>
     [HttpDelete("{photoId:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]

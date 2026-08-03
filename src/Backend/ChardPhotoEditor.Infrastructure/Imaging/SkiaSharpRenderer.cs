@@ -32,31 +32,27 @@ public sealed class SkiaSharpRenderer : IImageRenderer
         using var bitmap = SKBitmap.Decode(originalImageData)
             ?? throw new InvalidOperationException("Unable to decode original image for rendering.");
 
-        // (1) Rotate/Flip
         var rotated = ApplyRotationAndFlip(bitmap, editState.Rotation, editState.FlipHorizontal, editState.FlipVertical);
-
-        // (2) Segmentation + Background Blur (BR13.1, BR13.4) — runs on the rotated image,
-        // before crop, so the full subject is available for segmentation.
         var blurStrength = editState.Adjustments.GetValueOrDefault(AdjustmentType.PortraitBlur, 0);
-        var blurred = blurStrength > 0
-            ? ApplyPortraitBlur(rotated, blurStrength)
-            : rotated;
-
-        // (3) Crop
+        var blurred = blurStrength > 0 ? ApplyPortraitBlur(rotated, blurStrength) : rotated;
         var cropped = ApplyCrop(blurred, editState.Crop);
-
-        // (4) Adjustments (color/tone) — applied via color filter matrix
         var adjusted = ApplyAdjustments(cropped, editState.Adjustments);
 
-        // Encode to requested format
-        var encoded = Encode(adjusted, options);
-        adjusted.Dispose();
-        if (!ReferenceEquals(adjusted, cropped)) cropped.Dispose();
-        if (!ReferenceEquals(cropped, blurred)) cropped.Dispose();
-        if (!ReferenceEquals(blurred, rotated)) blurred.Dispose();
-        if (!ReferenceEquals(rotated, bitmap)) rotated.Dispose();
-
-        return Task.FromResult(encoded);
+        try
+        {
+            return Task.FromResult(Encode(adjusted, options));
+        }
+        finally
+        {
+            // Pipeline stages may return their input when no work is required. Dispose each
+            // owned intermediate exactly once and let the using declaration dispose bitmap.
+            var disposed = new HashSet<SKBitmap>(ReferenceEqualityComparer.Instance);
+            foreach (var intermediate in new[] { adjusted, cropped, blurred, rotated })
+            {
+                if (!ReferenceEquals(intermediate, bitmap) && disposed.Add(intermediate))
+                    intermediate.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -191,77 +187,211 @@ public sealed class SkiaSharpRenderer : IImageRenderer
 
     private static SKBitmap ApplyAdjustments(SKBitmap source, IReadOnlyDictionary<AdjustmentType, double> adjustments)
     {
-        // Build a combined color matrix from all color/tone adjustments (including Dehaze,
-        // approximated as a contrast+desaturation-of-haze operation).
-        var matrix = BuildColorMatrix(adjustments);
+        // Keep the operation order identical to canvasRenderer.ts so a preset has the
+        // same direction and closely bounded appearance in preview and final export.
+        var current = ApplyColorAdjustments(source, adjustments);
 
-        var colorAdjusted = new SKBitmap(source.Width, source.Height);
-        using (var canvas = new SKCanvas(colorAdjusted))
-        using (var paint = new SKPaint { ColorFilter = SKColorFilter.CreateColorMatrix(matrix) })
-        {
-            canvas.DrawBitmap(source, 0, 0, paint);
-        }
-
-        // Clarity/Texture: local-contrast enhancement via unsharp-mask-style filter (BR12.1).
         var clarity = adjustments.GetValueOrDefault(AdjustmentType.Clarity);
         var texture = adjustments.GetValueOrDefault(AdjustmentType.Texture);
-        var detailEnhanced = (clarity != 0 || texture != 0)
-            ? ApplyClarityAndTexture(colorAdjusted, clarity, texture)
-            : colorAdjusted;
+        if (clarity != 0 || texture != 0)
+            current = ReplaceOwned(current, ApplyUnsharpMask(current, (clarity + texture) / 200.0, 4));
 
-        // Film Grain: per-pixel noise overlay (BR12.1).
+        var sharpening = adjustments.GetValueOrDefault(AdjustmentType.Sharpening);
+        if (sharpening != 0)
+            current = ReplaceOwned(current, ApplyUnsharpMask(current, sharpening / 100.0, 1));
+
+        var vignette = adjustments.GetValueOrDefault(AdjustmentType.Vignette);
+        if (vignette != 0)
+            current = ReplaceOwned(current, ApplyVignette(current, vignette));
+
         var grain = adjustments.GetValueOrDefault(AdjustmentType.FilmGrain);
-        var result = grain != 0
-            ? ApplyFilmGrain(detailEnhanced, grain)
-            : detailEnhanced;
+        if (grain != 0)
+            current = ReplaceOwned(current, ApplyFilmGrain(current, grain));
 
-        if (!ReferenceEquals(result, detailEnhanced) && !ReferenceEquals(detailEnhanced, colorAdjusted))
-            detailEnhanced.Dispose();
-        if (!ReferenceEquals(colorAdjusted, result) && !ReferenceEquals(colorAdjusted, detailEnhanced))
-            colorAdjusted.Dispose();
+        return current;
+    }
+
+    private static SKBitmap ReplaceOwned(SKBitmap previous, SKBitmap next)
+    {
+        if (!ReferenceEquals(previous, next))
+            previous.Dispose();
+        return next;
+    }
+
+    /// <summary>
+    /// Per-pixel implementation of the browser's flat color/tone pass. Processing in
+    /// normalized channel space avoids Skia color-matrix composition differences and
+    /// supports luminance-gated Highlights/Shadows plus Tint.
+    /// </summary>
+    private static SKBitmap ApplyColorAdjustments(
+        SKBitmap source,
+        IReadOnlyDictionary<AdjustmentType, double> adjustments)
+    {
+        // A true identity path avoids floating-point round-off when a photo has no
+        // flat color/tone edits (for example, 10 becoming 9 after normalization).
+        if (adjustments.GetValueOrDefault(AdjustmentType.Brightness) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Contrast) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Exposure) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Saturation) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Temperature) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Tint) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Dehaze) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Highlights) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Shadows) == 0)
+        {
+            return source.Copy();
+        }
+
+        var brightness = adjustments.GetValueOrDefault(AdjustmentType.Brightness) / 100.0 * 0.5;
+        var contrast = 1.0 + adjustments.GetValueOrDefault(AdjustmentType.Contrast) / 100.0;
+        var exposure = Math.Pow(2, adjustments.GetValueOrDefault(AdjustmentType.Exposure) / 100.0);
+        var saturation = 1.0 + adjustments.GetValueOrDefault(AdjustmentType.Saturation) / 100.0;
+        var temperature = adjustments.GetValueOrDefault(AdjustmentType.Temperature) / 100.0 * 0.3;
+        var tint = adjustments.GetValueOrDefault(AdjustmentType.Tint) / 100.0 * 0.3;
+        var dehazeContrast = 1.0 + adjustments.GetValueOrDefault(AdjustmentType.Dehaze) / 100.0 * 0.4;
+        var highlights = adjustments.GetValueOrDefault(AdjustmentType.Highlights) / 100.0;
+        var shadows = adjustments.GetValueOrDefault(AdjustmentType.Shadows) / 100.0;
+
+        const double rWeight = 0.3086;
+        const double gWeight = 0.6094;
+        const double bWeight = 0.0820;
+
+        var result = new SKBitmap(source.Width, source.Height);
+        for (var y = 0; y < source.Height; y++)
+        {
+            for (var x = 0; x < source.Width; x++)
+            {
+                var pixel = source.GetPixel(x, y);
+                var r = pixel.Red / 255.0;
+                var g = pixel.Green / 255.0;
+                var b = pixel.Blue / 255.0;
+
+                r *= exposure; g *= exposure; b *= exposure;
+                r = (r - 0.5) * contrast + 0.5;
+                g = (g - 0.5) * contrast + 0.5;
+                b = (b - 0.5) * contrast + 0.5;
+                r = (r - 0.5) * dehazeContrast + 0.5;
+                g = (g - 0.5) * dehazeContrast + 0.5;
+                b = (b - 0.5) * dehazeContrast + 0.5;
+                r += brightness; g += brightness; b += brightness;
+
+                var luma = rWeight * r + gWeight * g + bWeight * b;
+                if (highlights != 0)
+                {
+                    var weight = Math.Max(0, luma - 0.5) * 2;
+                    var delta = highlights * weight * 0.4;
+                    r += delta; g += delta; b += delta;
+                }
+                if (shadows != 0)
+                {
+                    var weight = Math.Max(0, 0.5 - luma) * 2;
+                    var delta = shadows * weight * 0.4;
+                    r += delta; g += delta; b += delta;
+                }
+
+                var gray = rWeight * r + gWeight * g + bWeight * b;
+                r = gray + saturation * (r - gray);
+                g = gray + saturation * (g - gray);
+                b = gray + saturation * (b - gray);
+
+                r += temperature;
+                b -= temperature;
+                r += tint * 0.5;
+                g -= tint;
+                b += tint * 0.5;
+
+                result.SetPixel(x, y, new SKColor(
+                    ClampByte(r * 255),
+                    ClampByte(g * 255),
+                    ClampByte(b * 255),
+                    pixel.Alpha));
+            }
+        }
 
         return result;
     }
 
-    /// <summary>
-    /// Approximates Clarity (mid-tone local contrast) and Texture (fine-detail enhancement)
-    /// using an unsharp-mask technique: blur the image slightly, then blend the difference
-    /// between original and blurred back into the original, scaled by the adjustment strength.
-    /// </summary>
-    private static SKBitmap ApplyClarityAndTexture(SKBitmap source, double clarity, double texture)
+    private static SKBitmap ApplyUnsharpMask(SKBitmap source, double strength, int radius)
     {
-        // Clarity uses a wider blur radius (broader local contrast); Texture uses a narrower
-        // radius (fine detail). Combine their strengths into one unsharp pass for simplicity.
-        var strength = (float)((clarity + texture) / 200.0); // normalize combined [-200,200] -> [-1,1]
-        var sigma = 4f;
+        using var blurred = BoxBlur(source, radius);
+        var result = new SKBitmap(source.Width, source.Height);
 
-        using var blurred = new SKBitmap(source.Width, source.Height);
-        using (var canvas = new SKCanvas(blurred))
-        using (var blurPaint = new SKPaint { ImageFilter = SKImageFilter.CreateBlur(sigma, sigma) })
+        for (var y = 0; y < source.Height; y++)
         {
-            canvas.DrawBitmap(source, 0, 0, blurPaint);
+            for (var x = 0; x < source.Width; x++)
+            {
+                var original = source.GetPixel(x, y);
+                var blur = blurred.GetPixel(x, y);
+                result.SetPixel(x, y, new SKColor(
+                    ClampByte(original.Red + (original.Red - blur.Red) * strength),
+                    ClampByte(original.Green + (original.Green - blur.Green) * strength),
+                    ClampByte(original.Blue + (original.Blue - blur.Blue) * strength),
+                    original.Alpha));
+            }
         }
 
-        var result = new SKBitmap(source.Width, source.Height);
-        for (int y = 0; y < source.Height; y++)
-        {
-            for (int x = 0; x < source.Width; x++)
-            {
-                var orig = source.GetPixel(x, y);
-                var blur = blurred.GetPixel(x, y);
+        return result;
+    }
 
-                byte Enhance(byte o, byte b)
+    private static SKBitmap BoxBlur(SKBitmap source, int radius)
+    {
+        var result = new SKBitmap(source.Width, source.Height);
+        for (var y = 0; y < source.Height; y++)
+        {
+            for (var x = 0; x < source.Width; x++)
+            {
+                long red = 0, green = 0, blue = 0;
+                var count = 0;
+                for (var dy = -radius; dy <= radius; dy++)
                 {
-                    var diff = o - b;
-                    var enhanced = o + diff * strength;
-                    return (byte)Math.Clamp(enhanced, 0, 255);
+                    var sampleY = y + dy;
+                    if (sampleY < 0 || sampleY >= source.Height) continue;
+                    for (var dx = -radius; dx <= radius; dx++)
+                    {
+                        var sampleX = x + dx;
+                        if (sampleX < 0 || sampleX >= source.Width) continue;
+                        var sample = source.GetPixel(sampleX, sampleY);
+                        red += sample.Red;
+                        green += sample.Green;
+                        blue += sample.Blue;
+                        count++;
+                    }
                 }
 
+                var alpha = source.GetPixel(x, y).Alpha;
                 result.SetPixel(x, y, new SKColor(
-                    Enhance(orig.Red, blur.Red),
-                    Enhance(orig.Green, blur.Green),
-                    Enhance(orig.Blue, blur.Blue),
-                    orig.Alpha));
+                    (byte)(red / count),
+                    (byte)(green / count),
+                    (byte)(blue / count),
+                    alpha));
+            }
+        }
+
+        return result;
+    }
+
+    private static SKBitmap ApplyVignette(SKBitmap source, double vignetteAmount)
+    {
+        var result = new SKBitmap(source.Width, source.Height);
+        var centerX = source.Width / 2.0;
+        var centerY = source.Height / 2.0;
+        var maxDistance = Math.Sqrt(centerX * centerX + centerY * centerY);
+        var strength = vignetteAmount / 100.0;
+
+        for (var y = 0; y < source.Height; y++)
+        {
+            for (var x = 0; x < source.Width; x++)
+            {
+                var pixel = source.GetPixel(x, y);
+                var dx = x - centerX;
+                var dy = y - centerY;
+                var distance = Math.Sqrt(dx * dx + dy * dy) / maxDistance;
+                var factor = 1.0 - strength * distance * distance * 0.7;
+                result.SetPixel(x, y, new SKColor(
+                    ClampByte(pixel.Red * factor),
+                    ClampByte(pixel.Green * factor),
+                    ClampByte(pixel.Blue * factor),
+                    pixel.Alpha));
             }
         }
 
@@ -269,93 +399,34 @@ public sealed class SkiaSharpRenderer : IImageRenderer
     }
 
     /// <summary>
-    /// Applies a film grain effect: per-pixel random noise overlay, intensity scaled by the
-    /// FilmGrain adjustment value (BR12.1). Uses a fixed seed derived from image dimensions
-    /// for deterministic output per BR11.2 (same input always produces same grain pattern).
+    /// Applies deterministic film grain. Browser and server use the same amplitude and
+    /// dimension-derived seed, but different platform PRNGs, so parity is visual rather
+    /// than pixel-identical for grain-only output.
     /// </summary>
     private static SKBitmap ApplyFilmGrain(SKBitmap source, double grainAmount)
     {
-        var intensity = (float)(Math.Abs(grainAmount) / 100.0 * 40.0); // max +/-40 per-channel noise
-        var rng = new Random(source.Width * 397 + source.Height); // deterministic seed (BR11.2)
-
+        var intensity = Math.Abs(grainAmount) / 100.0 * 40.0;
+        var rng = new Random(source.Width * 397 + source.Height);
         var result = new SKBitmap(source.Width, source.Height);
-        for (int y = 0; y < source.Height; y++)
+
+        for (var y = 0; y < source.Height; y++)
         {
-            for (int x = 0; x < source.Width; x++)
+            for (var x = 0; x < source.Width; x++)
             {
                 var pixel = source.GetPixel(x, y);
-                var noise = (float)((rng.NextDouble() * 2 - 1) * intensity);
-
-                byte Add(byte channel) => (byte)Math.Clamp(channel + noise, 0, 255);
-
-                result.SetPixel(x, y, new SKColor(Add(pixel.Red), Add(pixel.Green), Add(pixel.Blue), pixel.Alpha));
+                var noise = (rng.NextDouble() * 2 - 1) * intensity;
+                result.SetPixel(x, y, new SKColor(
+                    ClampByte(pixel.Red + noise),
+                    ClampByte(pixel.Green + noise),
+                    ClampByte(pixel.Blue + noise),
+                    pixel.Alpha));
             }
         }
 
         return result;
     }
 
-    private static float[] BuildColorMatrix(IReadOnlyDictionary<AdjustmentType, double> adjustments)
-    {
-        // Start with identity matrix (4x5 row-major)
-        float[] matrix =
-        [
-            1, 0, 0, 0, 0,
-            0, 1, 0, 0, 0,
-            0, 0, 1, 0, 0,
-            0, 0, 0, 1, 0
-        ];
-
-        // Brightness: offset all channels
-        var brightness = (float)(adjustments.GetValueOrDefault(AdjustmentType.Brightness) / 100.0 * 0.5);
-        matrix[4] += brightness;
-        matrix[9] += brightness;
-        matrix[14] += brightness;
-
-        // Contrast: scale around 0.5
-        var contrast = 1f + (float)(adjustments.GetValueOrDefault(AdjustmentType.Contrast) / 100.0);
-        var t = (1f - contrast) / 2f;
-        matrix[0] *= contrast; matrix[4] += t;
-        matrix[6] *= contrast; matrix[9] += t;
-        matrix[12] *= contrast; matrix[14] += t;
-
-        // Exposure: multiplicative
-        var exposure = (float)Math.Pow(2, adjustments.GetValueOrDefault(AdjustmentType.Exposure) / 100.0);
-        matrix[0] *= exposure;
-        matrix[6] *= exposure;
-        matrix[12] *= exposure;
-
-        // Saturation
-        var sat = 1f + (float)(adjustments.GetValueOrDefault(AdjustmentType.Saturation) / 100.0);
-        var invSat = 1f - sat;
-        var rW = 0.3086f; var gW = 0.6094f; var bW = 0.0820f;
-        matrix[0] = rW * invSat + sat * matrix[0];
-        matrix[1] = gW * invSat;
-        matrix[2] = bW * invSat;
-        matrix[5] = rW * invSat;
-        matrix[6] = gW * invSat + sat * matrix[6];
-        matrix[7] = bW * invSat;
-        matrix[10] = rW * invSat;
-        matrix[11] = gW * invSat;
-        matrix[12] = bW * invSat + sat * matrix[12];
-
-        // Temperature (warm/cool shift): adjust R and B channels
-        var temp = (float)(adjustments.GetValueOrDefault(AdjustmentType.Temperature) / 100.0 * 0.3);
-        matrix[4] += temp;      // add to red
-        matrix[14] -= temp;     // subtract from blue
-
-        // Dehaze (BR12.1): approximated as a combined contrast boost + slight desaturation
-        // reduction of the "milky" haze look. Positive = remove haze (more contrast, deeper
-        // blacks); negative = add haze (less contrast, lifted blacks/washed out).
-        var dehaze = (float)(adjustments.GetValueOrDefault(AdjustmentType.Dehaze) / 100.0);
-        var dehazeContrast = 1f + dehaze * 0.4f;
-        var dehazeT = (1f - dehazeContrast) / 2f;
-        matrix[0] *= dehazeContrast; matrix[4] += dehazeT;
-        matrix[6] *= dehazeContrast; matrix[9] += dehazeT;
-        matrix[12] *= dehazeContrast; matrix[14] += dehazeT;
-
-        return matrix;
-    }
+    private static byte ClampByte(double value) => (byte)Math.Clamp(value, 0, 255);
 
     private static byte[] Encode(SKBitmap bitmap, RenderOptions options)
     {

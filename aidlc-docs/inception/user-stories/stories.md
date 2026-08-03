@@ -170,7 +170,7 @@
 **Personas**: QF (primary), HT (secondary)
 
 **Acceptance Criteria**:
-- Given a photo open in the editor, when the user opens the preset gallery, then built-in presets (e.g., "Vivid", "B&W", "Vintage") are shown, each with a visual thumbnail preview.
+- Given a photo open in the editor, when the user opens the preset gallery, then the researched built-in presets are shown as stable, automation-friendly text chips. The previous visual-thumbnail criterion is superseded for this iteration by the user's explicit text-only-gallery decision recorded in `preset-improvement-clarification-questions.md`.
 - Given a user clicks a built-in preset, when applied, then the relevant adjustment sliders update to that preset's defined values and the live preview reflects the change immediately.
 - Given a preset has been applied, when the user further moves an individual adjustment slider, then that slider's value changes independently (the preset is a starting point, not a locked state).
 

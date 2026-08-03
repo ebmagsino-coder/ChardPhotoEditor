@@ -61,6 +61,10 @@ export const photos = {
   // param for this endpoint only (backend explicitly allow-lists this for /thumbnail).
   thumbnail: (id: string) =>
     `${BASE}/photos/${id}/thumbnail${authToken ? `?access_token=${encodeURIComponent(authToken)}` : ''}`,
+
+  // Full-resolution original for the canvas editor preview — same auth approach.
+  original: (id: string) =>
+    `${BASE}/photos/${id}/original${authToken ? `?access_token=${encodeURIComponent(authToken)}` : ''}`,
 };
 
 // --- Edit ---

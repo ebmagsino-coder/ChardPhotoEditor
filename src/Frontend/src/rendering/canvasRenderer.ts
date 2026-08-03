@@ -126,7 +126,7 @@ function getRotatedDimensions(w: number, h: number, angleDeg: number): { width: 
  * Saturation, Temperature, Tint, Highlights, Shadows. These don't need neighboring-pixel
  * information, so they're combined in a single fast pass.
  */
-function applyColorAdjustments(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
+export function applyColorAdjustments(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
   const data = imageData.data;
 
   const brightness = (adjustments.Brightness / 100) * 0.5;
@@ -201,7 +201,7 @@ function applyColorAdjustments(imageData: ImageData, adjustments: Record<Adjustm
  * (blur a copy, blend the original+blurred difference back in), matching the backend's
  * SkiaSharp ApplyClarityAndTexture approach.
  */
-function applyClarityAndTexture(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
+export function applyClarityAndTexture(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
   const clarity = adjustments.Clarity;
   const texture = adjustments.Texture;
   if (clarity === 0 && texture === 0) return;
@@ -221,7 +221,7 @@ function applyClarityAndTexture(imageData: ImageData, adjustments: Record<Adjust
 }
 
 /** Sharpening: unsharp mask with a smaller blur radius than Clarity/Texture (finer edge emphasis). */
-function applySharpening(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
+export function applySharpening(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
   const sharpening = adjustments.Sharpening;
   if (sharpening === 0) return;
 
@@ -268,7 +268,7 @@ function boxBlur(data: Uint8ClampedArray, width: number, height: number, radius:
 }
 
 /** Vignette: darkens pixels based on distance from image center. */
-function applyVignette(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
+export function applyVignette(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
   const vignette = adjustments.Vignette;
   if (vignette === 0) return;
 
@@ -299,7 +299,7 @@ function applyVignette(imageData: ImageData, adjustments: Record<AdjustmentType,
  * live preview (not required to match the server's exact grain pixel-for-pixel, since the
  * server render is authoritative — this just needs to look representative).
  */
-function applyFilmGrain(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
+export function applyFilmGrain(imageData: ImageData, adjustments: Record<AdjustmentType, number>): void {
   const grain = adjustments.FilmGrain;
   if (grain === 0) return;
 

@@ -28,7 +28,7 @@ function AppContent() {
     return (
       <EditorPage
         photoId={editingPhotoId}
-        originalImageUrl={photosApi.thumbnail(editingPhotoId)}
+        originalImageUrl={photosApi.original(editingPhotoId)}
         onBack={() => { setView('library'); setEditingPhotoId(null); }}
       />
     );

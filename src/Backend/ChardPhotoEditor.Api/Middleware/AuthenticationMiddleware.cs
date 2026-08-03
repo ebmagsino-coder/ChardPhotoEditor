@@ -71,7 +71,8 @@ public sealed class AuthenticationMiddleware
         // routes. Not used for any other endpoint.
         var path = context.Request.Path.Value ?? "";
         if (context.Request.Method == HttpMethods.Get &&
-            (path.EndsWith("/thumbnail", StringComparison.OrdinalIgnoreCase)))
+            (path.EndsWith("/thumbnail", StringComparison.OrdinalIgnoreCase)
+             || path.EndsWith("/original", StringComparison.OrdinalIgnoreCase)))
         {
             var queryToken = context.Request.Query["access_token"].FirstOrDefault();
             if (!string.IsNullOrEmpty(queryToken))

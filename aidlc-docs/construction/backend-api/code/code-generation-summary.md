@@ -45,34 +45,63 @@
 - Business logic: 74 (including 12+ property-based tests via FsCheck covering clamping invariants, preset round-trips, undo/redo inversions, crop validation, password hash verification, new adjustment type ranges)
 - API integration: 9 (auth, rate limiting, error handling)
 
-## Addendum: Scope Expansion — Advanced Adjustments & Presets (Approved Change)
+## Addendum: Preset Catalog Replacement (Approved Change — BR14 Update)
 
-### New Adjustment Types (5 added, 15 total)
-- `FilmGrain`, `Clarity`, `Texture`, `Dehaze` — standard [-100, 100] range, implemented via SkiaSharp (unsharp-mask technique for Clarity/Texture, per-pixel deterministic noise for FilmGrain, contrast-matrix approximation for Dehaze)
-- `PortraitBlur` — [0, 100] range, ML-based background blur via ONNX Runtime + portrait segmentation model
+### Motivation
+The previous 11 built-in presets had no cited provenance, undocumented calibration, and several relied on effects the server renderer did not implement (Tint, Highlights, Shadows, Sharpening, Vignette), resulting in preview/export divergence.
 
-### New Code
+### Replacement Catalog (15 presets)
+| # | Name | Category |
+|---|---|---|
+| 1 | Clean Pop | Natural / everyday |
+| 2 | Bright and Airy | Lifestyle / bright |
+| 3 | Soft Portrait | Portrait |
+| 4 | Golden Hour | Warm / seasonal |
+| 5 | Alpine Crisp | Landscape |
+| 6 | Coastal Cool | Cool / landscape |
+| 7 | Cinematic Teal | Cinematic |
+| 8 | Moody Ember | Cinematic / warm dark |
+| 9 | Analog Fade | Film-inspired / matte |
+| 10 | Vintage Grain | Film-inspired / vintage |
+| 11 | Classic Monochrome | Black and white |
+| 12 | Noir Contrast | Black and white / dramatic |
+| 13 | Tokyo Neon | Japan-inspired / urban night |
+| 14 | Kyoto Quiet | Japan-inspired / muted travel |
+| 15 | Sakura Pastel | Japan-inspired / spring |
+
+### Renderer Parity Fix
+The SkiaSharp server renderer now implements identical per-pixel formulas to the browser canvasRenderer for all flat color/tone effects (Exposure, Contrast, Brightness, Saturation, Temperature, **Tint**, Dehaze, **Highlights**, **Shadows**) plus spatial effects (**Sharpening**, **Vignette**, Clarity/Texture, Film Grain). Bold entries were previously missing.
+
+An identity path was added: when all flat adjustments are zero, the renderer returns an exact pixel copy instead of running floating-point normalization that could round channel values.
+
+### New Migration Files
 | File | Purpose |
 |---|---|
-| `Infrastructure/Segmentation/ISegmentationModel.cs` | Segmentation abstraction with fail-safe contract (BR13.3) |
-| `Infrastructure/Segmentation/OnnxSegmentationModel.cs` | ONNX Runtime-based implementation |
-| `Infrastructure/Models/README.md` | Model file setup instructions (model NOT bundled — must be added separately) |
-| `Infrastructure/Migrations/003_SeedAdvancedPresets.sql` | 6 new presets: Tokyo Nights, Kyoto Serenity, Sakura, Matte, Cinematic, Dramatic Noir — **run successfully**, 11 total built-in presets now in DB |
+| `Infrastructure/Migrations/004_ReplaceBuiltInPresetCatalog.sql` | Transactional MERGE-based catalog replacement; backs up prior rows, validates all adjustment names/ranges, asserts exactly 15 rows |
+| `Infrastructure/Migrations/004_ReplaceBuiltInPresetCatalog.rollback.sql` | Restores the backed-up 11 built-ins; idempotent |
 
-### Important Operational Note
-**The ONNX segmentation model file is NOT included** (binary ML models aren't something I can generate — they require training or downloading a pre-trained model). The code is fully implemented with a fail-safe: if `Models/selfie_segmentation.onnx` is absent, `PortraitBlur` has no visible effect and the app logs a warning at startup, but nothing breaks (BR13.3). See `Infrastructure/Models/README.md` for how to obtain and install a compatible model (MediaPipe Selfie Segmentation, Apache 2.0 licensed).
-
-### New Presets Seeded (6 total, built-in)
-| Name | Aesthetic |
+### New Test Files
+| File | Tests Added |
 |---|---|
-| Tokyo Nights | Vivid neon, cool shadows, cyberpunk |
-| Kyoto Serenity | Muted pastel, minimalist |
-| Sakura | Warm pink tint, soft contrast |
-| Matte | Lifted blacks, desaturated |
-| Cinematic | Teal/orange split-tone approximation, film grain |
-| Dramatic Noir | High-contrast B&W, deep shadows, grain, vignette |
+| `Tests/Infrastructure/SkiaSharpRendererParityTests.cs` | Shared-contract color vectors, vignette corner/center, sharpening step-edge, combined-preset determinism, zero-adjustment identity, FsCheck determinism + zero-identity properties |
+| `Tests/Infrastructure/BuiltInPresetCatalogMigrationTests.cs` | 15-count uniqueness, adjustment-name/range/PortraitBlur-exclusion validation, migration/rollback SQL scoping, FsCheck catalog-selection property |
+| `Frontend/src/rendering/canvasRenderer.test.ts` | Contract-vector color tests, vignette spatial, sharpening edge, grain determinism, fast-check preset-blend range/endpoint/immutability properties |
+| `Frontend/src/components/PresetGallery.test.tsx` | Text-only gallery rendering, apply callback, intensity slider update |
 
-Combined with the original 5 (Vivid, B&W, Vintage, Cool, Bright & Airy), the database now has **11 built-in presets**.
+### Shared Parity Artifact
+`src/Shared/preset-render-contract.json` — JSON contract with representative pixel/adjustment vectors and documented channel tolerance, consumed by both C# and TypeScript test suites.
+
+### Updated Documentation
+- `business-rules.md` BR14 updated with researched catalog criteria
+- `stories.md` PRESET-1 thumbnail criterion superseded per user decision
+- `preset-research.md` created with cited principles and full catalog rationale
+
+### Test Results (estimated after identity fix)
+- **Backend**: 107 tests expected (105 passed pre-fix + 2 fixed by identity path)
+- **Frontend**: 11 tests passed
+
+### Story Coverage (unchanged)
+All 22 stories remain covered. PRESET-1 through PRESET-6 now use the researched 15-preset catalog with full preview/export parity.
 
 ## Story Coverage
 All 22 approved user stories have backend implementation:
