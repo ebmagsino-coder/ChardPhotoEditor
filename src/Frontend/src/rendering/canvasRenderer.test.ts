@@ -71,8 +71,8 @@ describe('shared preset render contract', () => {
   });
 });
 
-describe('non-destructive preset intensity properties', () => {
-  it('keeps every blended value between manual and preset endpoints', () => {
+describe('non-destructive preset stacking properties', () => {
+  it('always stays within the adjustment range', () => {
     fc.assert(fc.property(
       fc.integer({ min: -100, max: 100 }),
       fc.integer({ min: -100, max: 100 }),
@@ -80,13 +80,27 @@ describe('non-destructive preset intensity properties', () => {
       (manualValue, presetValue, intensity) => {
         const manual = adjustments({ Exposure: manualValue });
         const result = computeEffectiveAdjustments(manual, { Exposure: presetValue }, intensity);
-        expect(result.Exposure).toBeGreaterThanOrEqual(Math.min(manualValue, presetValue));
-        expect(result.Exposure).toBeLessThanOrEqual(Math.max(manualValue, presetValue));
+        expect(result.Exposure).toBeGreaterThanOrEqual(-100);
+        expect(result.Exposure).toBeLessThanOrEqual(100);
       },
     ));
   });
 
-  it('preserves manual input and exact zero/full intensity endpoints', () => {
+  it('equals the clamped sum of manual value and scaled preset contribution', () => {
+    fc.assert(fc.property(
+      fc.integer({ min: -100, max: 100 }),
+      fc.integer({ min: -100, max: 100 }),
+      fc.integer({ min: 0, max: 100 }),
+      (manualValue, presetValue, intensity) => {
+        const manual = adjustments({ Contrast: manualValue });
+        const result = computeEffectiveAdjustments(manual, { Contrast: presetValue }, intensity);
+        const expected = Math.max(-100, Math.min(100, manualValue + presetValue * (intensity / 100)));
+        expect(result.Contrast).toBeCloseTo(expected, 6);
+      },
+    ));
+  });
+
+  it('preserves manual input, untouched types, and the zero-intensity endpoint', () => {
     fc.assert(fc.property(
       fc.integer({ min: -100, max: 100 }),
       fc.integer({ min: -100, max: 100 }),
@@ -97,10 +111,20 @@ describe('non-destructive preset intensity properties', () => {
         const full = computeEffectiveAdjustments(manual, { Contrast: presetValue }, 100);
 
         expect(zero.Contrast).toBe(manualValue);
-        expect(full.Contrast).toBe(presetValue);
+        // Saturation is not defined by the preset, so it must pass through untouched.
         expect(full.Saturation).toBe(17);
         expect(manual).toEqual(snapshot);
       },
     ));
+  });
+
+  it('keeps a slider responsive while a preset is applied', () => {
+    const preset = { Highlights: -22 };
+    const untouched = computeEffectiveAdjustments(adjustments(), preset, 100);
+    const nudged = computeEffectiveAdjustments(adjustments({ Highlights: 30 }), preset, 100);
+
+    expect(untouched.Highlights).toBe(-22);
+    expect(nudged.Highlights).toBe(8);
+    expect(nudged.Highlights).not.toBe(untouched.Highlights);
   });
 });

@@ -38,8 +38,8 @@ public sealed class PhotoLibrary : IPhotoLibrary
         if (detectedType is null || !AllowedContentTypes.Contains(detectedType))
             throw new ValidationException("Unsupported or unrecognized image format."); // BR8.1: magic-byte validation, not just extension
 
-        // Thumbnail generation also transcodes HEIC to JPEG (BR8.4) and lets the renderer
-        // validate/enforce the maximum dimension (BR8.3) since it must decode the image anyway.
+        // Thumbnail generation also enforces the maximum dimension (BR8.3), since it must
+        // decode the image anyway.
         byte[] thumbnail;
         try
         {
@@ -47,7 +47,15 @@ public sealed class PhotoLibrary : IPhotoLibrary
         }
         catch (Exception ex)
         {
-            throw new ValidationException($"Unable to process image: {ex.Message}");
+            // The renderer has no HEIF decoder, so HEIC/HEIF passes magic-byte validation
+            // but fails at decode with an opaque "codec" error. Surface something actionable.
+            if (detectedType is "image/heic" or "image/heif")
+                throw new ValidationException(
+                    "HEIC/HEIF photos aren't supported yet. On iPhone, either set " +
+                    "Settings > Camera > Formats to \"Most Compatible\" so new photos are JPEG, " +
+                    "or share/export this photo as JPEG before uploading.");
+
+            throw new ValidationException($"Unable to process image ({detectedType}): {ex.Message}");
         }
 
         var photo = new Photo

@@ -34,7 +34,7 @@ public sealed class SkiaSharpRenderer : IImageRenderer
 
         var rotated = ApplyRotationAndFlip(bitmap, editState.Rotation, editState.FlipHorizontal, editState.FlipVertical);
         var blurStrength = editState.Adjustments.GetValueOrDefault(AdjustmentType.PortraitBlur, 0);
-        var blurred = blurStrength > 0 ? ApplyPortraitBlur(rotated, blurStrength) : rotated;
+        var blurred = blurStrength > 0 ? ApplyPortraitBlur(rotated, blurStrength, editState.Adjustments) : rotated;
         var cropped = ApplyCrop(blurred, editState.Crop);
         var adjusted = ApplyAdjustments(cropped, editState.Adjustments);
 
@@ -56,21 +56,34 @@ public sealed class SkiaSharpRenderer : IImageRenderer
     }
 
     /// <summary>
-    /// Applies ML-based background blur (BR13.1-BR13.3). If segmentation is unavailable
-    /// or fails, returns the source unchanged (fail-safe default, BR13.3) — never throws.
+    /// Applies a center-focus depth-of-field blur. Uses a radial gradient mask where
+    /// the center of the image stays sharp and edges get progressively blurred —
+    /// simulates a shallow depth-of-field portrait effect without requiring ML inference.
+    /// Falls back to this heuristic when no ONNX segmentation model is available.
     /// </summary>
-    private SKBitmap ApplyPortraitBlur(SKBitmap source, double blurStrength)
+    private SKBitmap ApplyPortraitBlur(SKBitmap source, double blurStrength, IReadOnlyDictionary<AdjustmentType, double> adjustments)
     {
-        if (_segmentationModel is null || !_segmentationModel.IsAvailable)
-            return source; // BR13.3: model unavailable -> no blur, render proceeds normally
-
-        var rgba = BitmapToRgbaBytes(source);
-        var mask = _segmentationModel.TrySegment(rgba, source.Width, source.Height);
-        if (mask is null)
-            return source; // BR13.3: segmentation failed -> no blur, fail-safe default
-
         var sigma = (float)(blurStrength / ChardPhotoEditor.Core.BusinessLogic.AdjustmentMath.PortraitBlurMaxValue * MaxBlurSigma);
 
+        // If ML model is available and working, use it for precise subject masking
+        if (_segmentationModel is not null && _segmentationModel.IsAvailable)
+        {
+            var rgba = BitmapToRgbaBytes(source);
+            var mask = _segmentationModel.TrySegment(rgba, source.Width, source.Height);
+            if (mask is not null)
+            {
+                return ApplyMaskedBlur(source, mask, sigma);
+            }
+        }
+
+        // Heuristic fallback: center-focus radial blur (no ML needed)
+        var centerXPct = adjustments.GetValueOrDefault(AdjustmentType.BlurCenterX, 50) / 100.0;
+        var centerYPct = adjustments.GetValueOrDefault(AdjustmentType.BlurCenterY, 50) / 100.0;
+        return ApplyRadialDepthBlur(source, sigma, centerXPct, centerYPct);
+    }
+
+    private static SKBitmap ApplyRadialDepthBlur(SKBitmap source, float sigma, double centerXPct, double centerYPct)
+    {
         using var fullyBlurred = new SKBitmap(source.Width, source.Height);
         using (var canvas = new SKCanvas(fullyBlurred))
         using (var blurPaint = new SKPaint { ImageFilter = SKImageFilter.CreateBlur(sigma, sigma) })
@@ -78,17 +91,75 @@ public sealed class SkiaSharpRenderer : IImageRenderer
             canvas.DrawBitmap(source, 0, 0, blurPaint);
         }
 
-        // Composite: foreground (mask ~1.0) keeps original pixels, background (mask ~0.0) uses blurred pixels.
-        var result = new SKBitmap(source.Width, source.Height);
-        for (int y = 0; y < source.Height; y++)
+        var cx = source.Width * centerXPct;
+        var cy = source.Height * centerYPct;
+        var maxDist = Math.Sqrt(Math.Max(cx, source.Width - cx) * Math.Max(cx, source.Width - cx)
+                              + Math.Max(cy, source.Height - cy) * Math.Max(cy, source.Height - cy));
+
+        var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var result = new SKBitmap(info);
+        using var srcBgra = source.Copy(SKColorType.Bgra8888);
+        using var blurBgra = fullyBlurred.Copy(SKColorType.Bgra8888);
+        var srcSpan = srcBgra.GetPixelSpan();
+        var blurSpan = blurBgra.GetPixelSpan();
+        var dstPtr = result.GetPixels();
+
+        unsafe
         {
-            for (int x = 0; x < source.Width; x++)
+            var dst = new Span<byte>((void*)dstPtr, srcSpan.Length);
+            for (var y = 0; y < source.Height; y++)
             {
-                var foregroundProbability = mask[y, x];
-                var sharp = source.GetPixel(x, y);
-                var blur = fullyBlurred.GetPixel(x, y);
-                var blended = LerpColor(blur, sharp, foregroundProbability);
-                result.SetPixel(x, y, blended);
+                var dy = y - cy;
+                for (var x = 0; x < source.Width; x++)
+                {
+                    var dx = x - cx;
+                    var dist = Math.Sqrt(dx * dx + dy * dy) / maxDist;
+                    // Ramp: 0 blur at center, full blur beyond 40% radius
+                    var blurAmount = Math.Clamp((dist - 0.25) / 0.35, 0.0, 1.0);
+
+                    var i = (y * source.Width + x) * 4;
+                    dst[i + 0] = (byte)(srcSpan[i + 0] + (blurSpan[i + 0] - srcSpan[i + 0]) * blurAmount);
+                    dst[i + 1] = (byte)(srcSpan[i + 1] + (blurSpan[i + 1] - srcSpan[i + 1]) * blurAmount);
+                    dst[i + 2] = (byte)(srcSpan[i + 2] + (blurSpan[i + 2] - srcSpan[i + 2]) * blurAmount);
+                    dst[i + 3] = srcSpan[i + 3];
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static SKBitmap ApplyMaskedBlur(SKBitmap source, float[,] mask, float sigma)
+    {
+        using var fullyBlurred = new SKBitmap(source.Width, source.Height);
+        using (var canvas = new SKCanvas(fullyBlurred))
+        using (var blurPaint = new SKPaint { ImageFilter = SKImageFilter.CreateBlur(sigma, sigma) })
+        {
+            canvas.DrawBitmap(source, 0, 0, blurPaint);
+        }
+
+        var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var result = new SKBitmap(info);
+        using var srcBgra = source.Copy(SKColorType.Bgra8888);
+        using var blurBgra = fullyBlurred.Copy(SKColorType.Bgra8888);
+        var srcSpan = srcBgra.GetPixelSpan();
+        var blurSpan = blurBgra.GetPixelSpan();
+        var dstPtr = result.GetPixels();
+
+        unsafe
+        {
+            var dst = new Span<byte>((void*)dstPtr, srcSpan.Length);
+            for (var y = 0; y < source.Height; y++)
+            {
+                for (var x = 0; x < source.Width; x++)
+                {
+                    var fg = Math.Clamp(mask[y, x], 0f, 1f);
+                    var i = (y * source.Width + x) * 4;
+                    dst[i + 0] = (byte)(blurSpan[i + 0] + (srcSpan[i + 0] - blurSpan[i + 0]) * fg);
+                    dst[i + 1] = (byte)(blurSpan[i + 1] + (srcSpan[i + 1] - blurSpan[i + 1]) * fg);
+                    dst[i + 2] = (byte)(blurSpan[i + 2] + (srcSpan[i + 2] - blurSpan[i + 2]) * fg);
+                    dst[i + 3] = srcSpan[i + 3];
+                }
             }
         }
 
@@ -200,6 +271,16 @@ public sealed class SkiaSharpRenderer : IImageRenderer
         if (sharpening != 0)
             current = ReplaceOwned(current, ApplyUnsharpMask(current, sharpening / 100.0, 1));
 
+        // Definition: wider radius than Sharpening so it builds local contrast/depth
+        // without amplifying pixel-level noise (per Apple's description).
+        var definition = adjustments.GetValueOrDefault(AdjustmentType.Definition);
+        if (definition != 0)
+            current = ReplaceOwned(current, ApplyUnsharpMask(current, definition / 100.0, 3));
+
+        var noiseReduction = adjustments.GetValueOrDefault(AdjustmentType.NoiseReduction);
+        if (noiseReduction > 0)
+            current = ReplaceOwned(current, ApplyNoiseReduction(current, noiseReduction / 100.0));
+
         var vignette = adjustments.GetValueOrDefault(AdjustmentType.Vignette);
         if (vignette != 0)
             current = ReplaceOwned(current, ApplyVignette(current, vignette));
@@ -219,16 +300,14 @@ public sealed class SkiaSharpRenderer : IImageRenderer
     }
 
     /// <summary>
-    /// Per-pixel implementation of the browser's flat color/tone pass. Processing in
-    /// normalized channel space avoids Skia color-matrix composition differences and
-    /// supports luminance-gated Highlights/Shadows plus Tint.
+    /// High-performance color/tone pass using direct pixel-buffer access.
+    /// Implements the same math as the browser canvasRenderer for parity, including
+    /// luminance-gated Highlights/Shadows and Tint.
     /// </summary>
     private static SKBitmap ApplyColorAdjustments(
         SKBitmap source,
         IReadOnlyDictionary<AdjustmentType, double> adjustments)
     {
-        // A true identity path avoids floating-point round-off when a photo has no
-        // flat color/tone edits (for example, 10 becoming 9 after normalization).
         if (adjustments.GetValueOrDefault(AdjustmentType.Brightness) == 0
             && adjustments.GetValueOrDefault(AdjustmentType.Contrast) == 0
             && adjustments.GetValueOrDefault(AdjustmentType.Exposure) == 0
@@ -237,7 +316,10 @@ public sealed class SkiaSharpRenderer : IImageRenderer
             && adjustments.GetValueOrDefault(AdjustmentType.Tint) == 0
             && adjustments.GetValueOrDefault(AdjustmentType.Dehaze) == 0
             && adjustments.GetValueOrDefault(AdjustmentType.Highlights) == 0
-            && adjustments.GetValueOrDefault(AdjustmentType.Shadows) == 0)
+            && adjustments.GetValueOrDefault(AdjustmentType.Shadows) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.BlackPoint) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Brilliance) == 0
+            && adjustments.GetValueOrDefault(AdjustmentType.Vibrance) == 0)
         {
             return source.Copy();
         }
@@ -251,20 +333,33 @@ public sealed class SkiaSharpRenderer : IImageRenderer
         var dehazeContrast = 1.0 + adjustments.GetValueOrDefault(AdjustmentType.Dehaze) / 100.0 * 0.4;
         var highlights = adjustments.GetValueOrDefault(AdjustmentType.Highlights) / 100.0;
         var shadows = adjustments.GetValueOrDefault(AdjustmentType.Shadows) / 100.0;
+        var brilliance = adjustments.GetValueOrDefault(AdjustmentType.Brilliance) / 100.0;
+        var vibrance = adjustments.GetValueOrDefault(AdjustmentType.Vibrance) / 100.0;
+        // Black Point as a levels operation (iPhone: increase => deeper blacks).
+        var bp = adjustments.GetValueOrDefault(AdjustmentType.BlackPoint) / 100.0;
+        var bpCrushLevel = bp > 0 ? bp * 0.3 : 0.0;
+        var bpCrushScale = bp > 0 ? 1.0 / (1.0 - bpCrushLevel) : 1.0;
+        var bpLift = bp < 0 ? -bp * 0.25 : 0.0;
 
         const double rWeight = 0.3086;
         const double gWeight = 0.6094;
         const double bWeight = 0.0820;
 
-        var result = new SKBitmap(source.Width, source.Height);
-        for (var y = 0; y < source.Height; y++)
+        // Ensure BGRA8888 for direct pixel access
+        var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var result = new SKBitmap(info);
+        using var srcCopy = source.Copy(SKColorType.Bgra8888);
+        var srcSpan = srcCopy.GetPixelSpan();
+        var dstPtr = result.GetPixels();
+        unsafe
         {
-            for (var x = 0; x < source.Width; x++)
+            var dst = new Span<byte>((void*)dstPtr, result.Width * result.Height * 4);
+            for (var i = 0; i < srcSpan.Length; i += 4)
             {
-                var pixel = source.GetPixel(x, y);
-                var r = pixel.Red / 255.0;
-                var g = pixel.Green / 255.0;
-                var b = pixel.Blue / 255.0;
+                var r = srcSpan[i + 2] / 255.0;
+                var g = srcSpan[i + 1] / 255.0;
+                var b = srcSpan[i + 0] / 255.0;
+                var a = srcSpan[i + 3];
 
                 r *= exposure; g *= exposure; b *= exposure;
                 r = (r - 0.5) * contrast + 0.5;
@@ -278,14 +373,16 @@ public sealed class SkiaSharpRenderer : IImageRenderer
                 var luma = rWeight * r + gWeight * g + bWeight * b;
                 if (highlights != 0)
                 {
-                    var weight = Math.Max(0, luma - 0.5) * 2;
-                    var delta = highlights * weight * 0.4;
+                    var t = Math.Max(0, luma - 0.5) * 2;
+                    var weight = t * t;
+                    var delta = highlights * weight;
                     r += delta; g += delta; b += delta;
                 }
                 if (shadows != 0)
                 {
-                    var weight = Math.Max(0, 0.5 - luma) * 2;
-                    var delta = shadows * weight * 0.4;
+                    var t = Math.Max(0, 0.5 - luma) * 2;
+                    var weight = t * t;
+                    var delta = shadows * weight;
                     r += delta; g += delta; b += delta;
                 }
 
@@ -294,17 +391,49 @@ public sealed class SkiaSharpRenderer : IImageRenderer
                 g = gray + saturation * (g - gray);
                 b = gray + saturation * (b - gray);
 
-                r += temperature;
-                b -= temperature;
-                r += tint * 0.5;
-                g -= tint;
-                b += tint * 0.5;
+                r += temperature; b -= temperature;
+                r += tint * 0.5; g -= tint; b += tint * 0.5;
 
-                result.SetPixel(x, y, new SKColor(
-                    ClampByte(r * 255),
-                    ClampByte(g * 255),
-                    ClampByte(b * 255),
-                    pixel.Alpha));
+                // Black Point: levels operation. Positive deepens blacks, negative softens them.
+                if (bpCrushLevel > 0)
+                {
+                    r = (r - bpCrushLevel) * bpCrushScale;
+                    g = (g - bpCrushLevel) * bpCrushScale;
+                    b = (b - bpCrushLevel) * bpCrushScale;
+                }
+                else if (bpLift > 0)
+                {
+                    r = bpLift + r * (1 - bpLift);
+                    g = bpLift + g * (1 - bpLift);
+                    b = bpLift + b * (1 - bpLift);
+                }
+
+                // Brilliance: brightens darks, eases highlights, adds contrast — colour neutral
+                if (brilliance != 0)
+                {
+                    var lumaB = rWeight * r + gWeight * g + bWeight * b;
+                    var lift = Math.Max(0, 0.5 - lumaB) * brilliance * 0.6;
+                    var compress = Math.Max(0, lumaB - 0.5) * brilliance * -0.2;
+                    r += lift + compress; g += lift + compress; b += lift + compress;
+                }
+
+                // Vibrance: boosts muted colours more; 0.7 ceiling prevents full greyscale at -100
+                if (vibrance != 0)
+                {
+                    var maxC = Math.Max(r, Math.Max(g, b));
+                    var minC = Math.Min(r, Math.Min(g, b));
+                    var curSat = maxC > 0 ? (maxC - minC) / maxC : 0.0;
+                    var multiplier = 1 + vibrance * (1 - curSat) * 0.7;
+                    var grayV = rWeight * r + gWeight * g + bWeight * b;
+                    r = grayV + multiplier * (r - grayV);
+                    g = grayV + multiplier * (g - grayV);
+                    b = grayV + multiplier * (b - grayV);
+                }
+
+                dst[i + 2] = ClampByte(r * 255);
+                dst[i + 1] = ClampByte(g * 255);
+                dst[i + 0] = ClampByte(b * 255);
+                dst[i + 3] = a;
             }
         }
 
@@ -313,57 +442,30 @@ public sealed class SkiaSharpRenderer : IImageRenderer
 
     private static SKBitmap ApplyUnsharpMask(SKBitmap source, double strength, int radius)
     {
-        using var blurred = BoxBlur(source, radius);
-        var result = new SKBitmap(source.Width, source.Height);
-
-        for (var y = 0; y < source.Height; y++)
+        // Use Skia's built-in blur (GPU-friendly) then blend difference manually via spans
+        using var blurred = new SKBitmap(source.Width, source.Height);
+        using (var canvas = new SKCanvas(blurred))
+        using (var paint = new SKPaint { ImageFilter = SKImageFilter.CreateBlur(radius * 2, radius * 2) })
         {
-            for (var x = 0; x < source.Width; x++)
-            {
-                var original = source.GetPixel(x, y);
-                var blur = blurred.GetPixel(x, y);
-                result.SetPixel(x, y, new SKColor(
-                    ClampByte(original.Red + (original.Red - blur.Red) * strength),
-                    ClampByte(original.Green + (original.Green - blur.Green) * strength),
-                    ClampByte(original.Blue + (original.Blue - blur.Blue) * strength),
-                    original.Alpha));
-            }
+            canvas.DrawBitmap(source, 0, 0, paint);
         }
 
-        return result;
-    }
-
-    private static SKBitmap BoxBlur(SKBitmap source, int radius)
-    {
-        var result = new SKBitmap(source.Width, source.Height);
-        for (var y = 0; y < source.Height; y++)
+        var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var result = new SKBitmap(info);
+        using var srcBgra = source.Copy(SKColorType.Bgra8888);
+        using var blurBgra = blurred.Copy(SKColorType.Bgra8888);
+        var srcSpan = srcBgra.GetPixelSpan();
+        var blurSpan = blurBgra.GetPixelSpan();
+        var dstPtr = result.GetPixels();
+        unsafe
         {
-            for (var x = 0; x < source.Width; x++)
+            var dst = new Span<byte>((void*)dstPtr, srcSpan.Length);
+            for (var i = 0; i < srcSpan.Length; i += 4)
             {
-                long red = 0, green = 0, blue = 0;
-                var count = 0;
-                for (var dy = -radius; dy <= radius; dy++)
-                {
-                    var sampleY = y + dy;
-                    if (sampleY < 0 || sampleY >= source.Height) continue;
-                    for (var dx = -radius; dx <= radius; dx++)
-                    {
-                        var sampleX = x + dx;
-                        if (sampleX < 0 || sampleX >= source.Width) continue;
-                        var sample = source.GetPixel(sampleX, sampleY);
-                        red += sample.Red;
-                        green += sample.Green;
-                        blue += sample.Blue;
-                        count++;
-                    }
-                }
-
-                var alpha = source.GetPixel(x, y).Alpha;
-                result.SetPixel(x, y, new SKColor(
-                    (byte)(red / count),
-                    (byte)(green / count),
-                    (byte)(blue / count),
-                    alpha));
+                dst[i + 0] = ClampByte(srcSpan[i + 0] + (srcSpan[i + 0] - blurSpan[i + 0]) * strength);
+                dst[i + 1] = ClampByte(srcSpan[i + 1] + (srcSpan[i + 1] - blurSpan[i + 1]) * strength);
+                dst[i + 2] = ClampByte(srcSpan[i + 2] + (srcSpan[i + 2] - blurSpan[i + 2]) * strength);
+                dst[i + 3] = srcSpan[i + 3];
             }
         }
 
@@ -372,26 +474,33 @@ public sealed class SkiaSharpRenderer : IImageRenderer
 
     private static SKBitmap ApplyVignette(SKBitmap source, double vignetteAmount)
     {
-        var result = new SKBitmap(source.Width, source.Height);
+        var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var result = new SKBitmap(info);
+        using var srcBgra = source.Copy(SKColorType.Bgra8888);
+        var srcSpan = srcBgra.GetPixelSpan();
+        var dstPtr = result.GetPixels();
         var centerX = source.Width / 2.0;
         var centerY = source.Height / 2.0;
         var maxDistance = Math.Sqrt(centerX * centerX + centerY * centerY);
-        var strength = vignetteAmount / 100.0;
+        var str = vignetteAmount / 100.0;
 
-        for (var y = 0; y < source.Height; y++)
+        unsafe
         {
-            for (var x = 0; x < source.Width; x++)
+            var dst = new Span<byte>((void*)dstPtr, srcSpan.Length);
+            for (var y = 0; y < source.Height; y++)
             {
-                var pixel = source.GetPixel(x, y);
-                var dx = x - centerX;
                 var dy = y - centerY;
-                var distance = Math.Sqrt(dx * dx + dy * dy) / maxDistance;
-                var factor = 1.0 - strength * distance * distance * 0.7;
-                result.SetPixel(x, y, new SKColor(
-                    ClampByte(pixel.Red * factor),
-                    ClampByte(pixel.Green * factor),
-                    ClampByte(pixel.Blue * factor),
-                    pixel.Alpha));
+                for (var x = 0; x < source.Width; x++)
+                {
+                    var dx = x - centerX;
+                    var dist = Math.Sqrt(dx * dx + dy * dy) / maxDistance;
+                    var factor = 1.0 - str * dist * dist * 0.7;
+                    var i = (y * source.Width + x) * 4;
+                    dst[i + 0] = ClampByte(srcSpan[i + 0] * factor);
+                    dst[i + 1] = ClampByte(srcSpan[i + 1] * factor);
+                    dst[i + 2] = ClampByte(srcSpan[i + 2] * factor);
+                    dst[i + 3] = srcSpan[i + 3];
+                }
             }
         }
 
@@ -399,27 +508,28 @@ public sealed class SkiaSharpRenderer : IImageRenderer
     }
 
     /// <summary>
-    /// Applies deterministic film grain. Browser and server use the same amplitude and
-    /// dimension-derived seed, but different platform PRNGs, so parity is visual rather
-    /// than pixel-identical for grain-only output.
+    /// Deterministic film grain using span access. Same amplitude formula as browser.
     /// </summary>
     private static SKBitmap ApplyFilmGrain(SKBitmap source, double grainAmount)
     {
         var intensity = Math.Abs(grainAmount) / 100.0 * 40.0;
         var rng = new Random(source.Width * 397 + source.Height);
-        var result = new SKBitmap(source.Width, source.Height);
+        var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var result = new SKBitmap(info);
+        using var srcBgra = source.Copy(SKColorType.Bgra8888);
+        var srcSpan = srcBgra.GetPixelSpan();
+        var dstPtr = result.GetPixels();
 
-        for (var y = 0; y < source.Height; y++)
+        unsafe
         {
-            for (var x = 0; x < source.Width; x++)
+            var dst = new Span<byte>((void*)dstPtr, srcSpan.Length);
+            for (var i = 0; i < srcSpan.Length; i += 4)
             {
-                var pixel = source.GetPixel(x, y);
                 var noise = (rng.NextDouble() * 2 - 1) * intensity;
-                result.SetPixel(x, y, new SKColor(
-                    ClampByte(pixel.Red + noise),
-                    ClampByte(pixel.Green + noise),
-                    ClampByte(pixel.Blue + noise),
-                    pixel.Alpha));
+                dst[i + 0] = ClampByte(srcSpan[i + 0] + noise);
+                dst[i + 1] = ClampByte(srcSpan[i + 1] + noise);
+                dst[i + 2] = ClampByte(srcSpan[i + 2] + noise);
+                dst[i + 3] = srcSpan[i + 3];
             }
         }
 
@@ -427,6 +537,42 @@ public sealed class SkiaSharpRenderer : IImageRenderer
     }
 
     private static byte ClampByte(double value) => (byte)Math.Clamp(value, 0, 255);
+
+    /// <summary>
+    /// Noise reduction via blur-blend. Higher strength = smoother but softer.
+    /// </summary>
+    private static SKBitmap ApplyNoiseReduction(SKBitmap source, double strength)
+    {
+        var radius = Math.Max(1, (int)Math.Round(strength * 3));
+        using var blurred = new SKBitmap(source.Width, source.Height);
+        using (var canvas = new SKCanvas(blurred))
+        using (var paint = new SKPaint { ImageFilter = SKImageFilter.CreateBlur(radius, radius) })
+        {
+            canvas.DrawBitmap(source, 0, 0, paint);
+        }
+
+        var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var result = new SKBitmap(info);
+        using var srcBgra = source.Copy(SKColorType.Bgra8888);
+        using var blurBgra = blurred.Copy(SKColorType.Bgra8888);
+        var srcSpan = srcBgra.GetPixelSpan();
+        var blurSpan = blurBgra.GetPixelSpan();
+        var dstPtr = result.GetPixels();
+
+        unsafe
+        {
+            var dst = new Span<byte>((void*)dstPtr, srcSpan.Length);
+            for (var i = 0; i < srcSpan.Length; i += 4)
+            {
+                dst[i + 0] = (byte)(srcSpan[i + 0] + (blurSpan[i + 0] - srcSpan[i + 0]) * strength);
+                dst[i + 1] = (byte)(srcSpan[i + 1] + (blurSpan[i + 1] - srcSpan[i + 1]) * strength);
+                dst[i + 2] = (byte)(srcSpan[i + 2] + (blurSpan[i + 2] - srcSpan[i + 2]) * strength);
+                dst[i + 3] = srcSpan[i + 3];
+            }
+        }
+
+        return result;
+    }
 
     private static byte[] Encode(SKBitmap bitmap, RenderOptions options)
     {

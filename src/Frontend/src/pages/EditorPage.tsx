@@ -7,6 +7,59 @@ import { CropOverlay } from '../components/CropOverlay';
 import type { EditState, AdjustmentType, Preset, AspectRatioLock } from '../types/domain';
 import { defaultAdjustments } from '../types/domain';
 
+function BlurFocusPoint({ canvasRef, centerX, centerY, onChange }: {
+  canvasRef: React.RefObject<HTMLCanvasElement | null>;
+  centerX: number; centerY: number;
+  onChange: (x: number, y: number) => void;
+}) {
+  const dragging = useRef(false);
+
+  const getPercent = (e: React.MouseEvent | MouseEvent) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 50, y: 50 };
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+    const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+    return { x: Math.round(x), y: Math.round(y) };
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    dragging.current = true;
+    const { x, y } = getPercent(e);
+    onChange(x, y);
+  };
+
+  useEffect(() => {
+    const handleMove = (e: MouseEvent) => {
+      if (!dragging.current) return;
+      const { x, y } = getPercent(e);
+      onChange(x, y);
+    };
+    const handleUp = () => { dragging.current = false; };
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+  }, [onChange]);
+
+  return (
+    <div
+      className="blur-focus-overlay"
+      onMouseDown={handleMouseDown}
+      data-testid="blur-focus-overlay"
+    >
+      <div
+        className="blur-focus-point"
+        style={{ left: `${centerX}%`, top: `${centerY}%` }}
+        data-testid="blur-focus-point"
+      />
+    </div>
+  );
+}
+
 interface Props {
   photoId: string;
   originalImageUrl: string;
@@ -28,7 +81,8 @@ export function EditorPage({ photoId, originalImageUrl, onBack }: Props) {
   // Load current edit state from server on mount (ADJ-6: reopen at last saved state)
   useEffect(() => {
     edit.getState(photoId).then(state => {
-      setEditState(state);
+      // Merge with defaults so any newly-added adjustment types default to 0
+      setEditState({ ...state, adjustments: { ...defaultAdjustments(), ...state.adjustments } });
       setLoading(false);
     }).catch(() => setLoading(false));
   }, [photoId]);
@@ -59,13 +113,16 @@ export function EditorPage({ photoId, originalImageUrl, onBack }: Props) {
     img.src = originalImageUrl;
   }, [originalImageUrl]);
 
+  const [isDragging, setIsDragging] = useState(false);
+  const dragEndTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const appliedPreset = editState.appliedPresetId
     ? presetList.find(p => p.presetId === editState.appliedPresetId) ?? null
     : null;
 
-  const redraw = useCallback(() => {
+  const redraw = useCallback((fast = false) => {
     if (canvasRef.current && imageRef.current) {
-      renderPreview(canvasRef.current, imageRef.current, editState, appliedPreset?.adjustmentValues ?? null, realDims.w, realDims.h);
+      renderPreview(canvasRef.current, imageRef.current, editState, appliedPreset?.adjustmentValues ?? null, realDims.w, realDims.h, fast);
     }
   }, [editState, appliedPreset, realDims]);
 
@@ -73,9 +130,9 @@ export function EditorPage({ photoId, originalImageUrl, onBack }: Props) {
   // switching back from crop mode (canvas remounts).
   useEffect(() => {
     // Use rAF to ensure the canvas DOM node is fully mounted before drawing.
-    const raf = requestAnimationFrame(() => redraw());
+    const raf = requestAnimationFrame(() => redraw(isDragging));
     return () => cancelAnimationFrame(raf);
-  }, [redraw, activeTab]);
+  }, [redraw, activeTab, isDragging]);
 
   // --- Handlers ---
 
@@ -92,6 +149,13 @@ export function EditorPage({ photoId, originalImageUrl, onBack }: Props) {
       adjustments: { ...prev.adjustments, [type]: value },
     }));
 
+    // Mark as dragging so preview skips expensive spatial effects
+    setIsDragging(true);
+    if (dragEndTimer.current) clearTimeout(dragEndTimer.current);
+    dragEndTimer.current = setTimeout(() => {
+      setIsDragging(false); // triggers a full-quality re-render
+    }, 150);
+
     // Debounce the actual network call per adjustment type.
     const existing = debounceTimers.current[type];
     if (existing) clearTimeout(existing);
@@ -104,6 +168,12 @@ export function EditorPage({ photoId, originalImageUrl, onBack }: Props) {
   const handlePresetIntensityChange = useCallback((value: number) => {
     // Optimistic local update for instant preview.
     setEditState(prev => ({ ...prev, presetIntensity: value }));
+
+    setIsDragging(true);
+    if (dragEndTimer.current) clearTimeout(dragEndTimer.current);
+    dragEndTimer.current = setTimeout(() => {
+      setIsDragging(false);
+    }, 150);
 
     if (intensityDebounceTimer.current) clearTimeout(intensityDebounceTimer.current);
     intensityDebounceTimer.current = setTimeout(() => {
@@ -221,7 +291,29 @@ export function EditorPage({ photoId, originalImageUrl, onBack }: Props) {
               currentRotation={editState.rotation}
             />
           ) : (
-            <canvas ref={canvasRef} data-testid="preview-canvas" />
+            <div className="canvas-with-focus" style={{ position: 'relative', display: 'inline-block' }}>
+              <canvas ref={canvasRef} data-testid="preview-canvas" />
+              {(editState.adjustments.PortraitBlur ?? 0) > 0 && (
+                <BlurFocusPoint
+                  canvasRef={canvasRef}
+                  centerX={editState.adjustments.BlurCenterX ?? 50}
+                  centerY={editState.adjustments.BlurCenterY ?? 50}
+                  onChange={(x, y) => {
+                    setEditState(prev => ({
+                      ...prev,
+                      adjustments: { ...prev.adjustments, BlurCenterX: x, BlurCenterY: y },
+                    }));
+                    // Debounce server sync
+                    const existing = debounceTimers.current['BlurCenterX' as AdjustmentType];
+                    if (existing) clearTimeout(existing);
+                    debounceTimers.current['BlurCenterX' as AdjustmentType] = setTimeout(() => {
+                      edit.adjust(photoId, 'BlurCenterX', x).catch(() => {});
+                      edit.adjust(photoId, 'BlurCenterY', y).catch(() => {});
+                    }, 300);
+                  }}
+                />
+              )}
+            </div>
           )}
         </div>
 

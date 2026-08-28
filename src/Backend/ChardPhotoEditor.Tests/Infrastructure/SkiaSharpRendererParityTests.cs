@@ -119,11 +119,27 @@ public sealed class SkiaSharpRendererParityTests
                 using var decoded = SKBitmap.Decode(first);
                 var pixel = decoded.GetPixel(0, 0);
 
+                // Temperature shifts red and blue in opposite directions — but only while
+                // neither channel saturates. Once a channel clamps at 0 or 255 the delta
+                // ordering is destroyed by the clamp, so the direction check is conditional.
+                // Tint moves red and blue together by up to 5x the temperature term, which
+                // is what drives them into saturation.
+                var redSaturated = pixel.Red == byte.MinValue || pixel.Red == byte.MaxValue;
+                var blueSaturated = pixel.Blue == byte.MinValue || pixel.Blue == byte.MaxValue;
+                var redDelta = pixel.Red - rgb.Red;
+                var blueDelta = pixel.Blue - rgb.Blue;
+
+                var temperatureDirectionHolds =
+                    redSaturated || blueSaturated || temperature switch
+                    {
+                        > 0 => redDelta >= blueDelta,
+                        < 0 => redDelta <= blueDelta,
+                        _ => true
+                    };
+
                 return first.SequenceEqual(second)
                        && state.Adjustments.SequenceEqual(snapshot)
-                       && pixel.Red is >= byte.MinValue and <= byte.MaxValue
-                       && pixel.Green is >= byte.MinValue and <= byte.MaxValue
-                       && pixel.Blue is >= byte.MinValue and <= byte.MaxValue;
+                       && temperatureDirectionHolds;
             });
     }
 

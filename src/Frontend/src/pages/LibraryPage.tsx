@@ -9,6 +9,7 @@ interface Props {
 export function LibraryPage({ onOpenEditor }: Props) {
   const [photoList, setPhotoList] = useState<Photo[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const loadPhotos = useCallback(async () => {
     const list = await photosApi.list();
@@ -21,9 +22,13 @@ export function LibraryPage({ onOpenEditor }: Props) {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
+    setUploadError(null);
     try {
       await photosApi.upload(file);
       await loadPhotos();
+    } catch (err) {
+      // Without this the upload failed silently and the button just reset.
+      setUploadError(err instanceof Error ? err.message : 'Upload failed. Please try again.');
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -42,9 +47,14 @@ export function LibraryPage({ onOpenEditor }: Props) {
         <h1>My Photos</h1>
         <label className="upload-btn" data-testid="upload-button">
           {uploading ? 'Uploading...' : '+ Upload Photo'}
-          <input type="file" accept="image/jpeg,image/png,image/webp,image/heic" onChange={handleUpload} hidden />
+          {/* HEIC is intentionally excluded — the renderer has no HEIF decoder. */}
+          <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleUpload} hidden />
         </label>
       </header>
+
+      {uploadError && (
+        <p className="upload-error" role="alert" data-testid="upload-error">{uploadError}</p>
+      )}
 
       {photoList.length === 0 ? (
         <p className="empty-state" data-testid="library-empty">No photos yet. Upload one to get started!</p>

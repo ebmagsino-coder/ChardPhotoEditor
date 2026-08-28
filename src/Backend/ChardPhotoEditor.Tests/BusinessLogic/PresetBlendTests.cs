@@ -42,18 +42,29 @@ public sealed class PresetBlendTests
     }
 
     [Fact]
-    public void FullIntensity_EffectiveValueEqualsPresetValue()
+    public void FullIntensity_StacksPresetOnTopOfManualValue()
     {
         var manual = new Dictionary<AdjustmentType, double>(EditState.DefaultAdjustments()) { [AdjustmentType.Exposure] = 25 };
-        var preset = MakePreset((AdjustmentType.Exposure, 80));
+        var preset = MakePreset((AdjustmentType.Exposure, 40));
 
         var result = PresetBlend.ComputeEffectiveAdjustments(manual, preset, 100);
 
-        Assert.Equal(80, result[AdjustmentType.Exposure]);
+        Assert.Equal(65, result[AdjustmentType.Exposure]); // 25 manual + 40 preset
     }
 
     [Fact]
-    public void HalfIntensity_EffectiveValueIsMidpoint()
+    public void Stacking_ClampsToTypeRange()
+    {
+        var manual = new Dictionary<AdjustmentType, double>(EditState.DefaultAdjustments()) { [AdjustmentType.Exposure] = 80 };
+        var preset = MakePreset((AdjustmentType.Exposure, 60));
+
+        var result = PresetBlend.ComputeEffectiveAdjustments(manual, preset, 100);
+
+        Assert.Equal(100, result[AdjustmentType.Exposure]); // 80 + 60 = 140, clamped
+    }
+
+    [Fact]
+    public void HalfIntensity_ScalesPresetContribution()
     {
         var manual = new Dictionary<AdjustmentType, double>(EditState.DefaultAdjustments()) { [AdjustmentType.Exposure] = 0 };
         var preset = MakePreset((AdjustmentType.Exposure, 80));
@@ -61,6 +72,35 @@ public sealed class PresetBlendTests
         var result = PresetBlend.ComputeEffectiveAdjustments(manual, preset, 50);
 
         Assert.Equal(40, result[AdjustmentType.Exposure]);
+    }
+
+    [Fact]
+    public void ManualSliderStillOffsetsPreset_WhilePresetRemainsApplied()
+    {
+        // Regression guard: a slider must keep responding once a preset is applied.
+        var preset = MakePreset((AdjustmentType.Highlights, -22));
+
+        var untouched = new Dictionary<AdjustmentType, double>(EditState.DefaultAdjustments());
+        var nudged = new Dictionary<AdjustmentType, double>(EditState.DefaultAdjustments()) { [AdjustmentType.Highlights] = 30 };
+
+        var withoutManual = PresetBlend.ComputeEffectiveAdjustments(untouched, preset, 100)[AdjustmentType.Highlights];
+        var withManual = PresetBlend.ComputeEffectiveAdjustments(nudged, preset, 100)[AdjustmentType.Highlights];
+
+        Assert.Equal(-22, withoutManual);
+        Assert.Equal(8, withManual); // 30 manual + (-22) preset — slider clearly moved the result
+        Assert.NotEqual(withoutManual, withManual);
+    }
+
+    [Fact]
+    public void PositionalAdjustments_InterpolateInsteadOfStacking()
+    {
+        // Adding two coordinates is meaningless, so focus point must interpolate.
+        var manual = new Dictionary<AdjustmentType, double>(EditState.DefaultAdjustments()) { [AdjustmentType.BlurCenterX] = 50 };
+        var preset = MakePreset((AdjustmentType.BlurCenterX, 90));
+
+        var result = PresetBlend.ComputeEffectiveAdjustments(manual, preset, 50)[AdjustmentType.BlurCenterX];
+
+        Assert.Equal(70, result); // midpoint of 50 and 90, not 50 + 45
     }
 
     [Fact]
@@ -90,7 +130,7 @@ public sealed class PresetBlendTests
     // --- Property-based tests ---
 
     [Property]
-    public Property EffectiveValue_AlwaysBetweenManualAndPresetValue()
+    public Property EffectiveValue_AlwaysStaysWithinTypeRange()
     {
         return Prop.ForAll(
             Arb.From(Gen.Choose(-100, 100).Select(v => (double)v)),
@@ -105,10 +145,32 @@ public sealed class PresetBlendTests
                 var preset = MakePreset((AdjustmentType.Exposure, presetValue));
 
                 var result = PresetBlend.ComputeEffectiveAdjustments(manual, preset, intensity)[AdjustmentType.Exposure];
+                var (min, max) = AdjustmentMath.RangeFor(AdjustmentType.Exposure);
 
-                var lo = Math.Min(manualValue, presetValue);
-                var hi = Math.Max(manualValue, presetValue);
-                return result >= lo - 0.0001 && result <= hi + 0.0001;
+                return result >= min - 0.0001 && result <= max + 0.0001;
+            });
+    }
+
+    [Property]
+    public Property EffectiveValue_EqualsClampedSumOfManualAndScaledPreset()
+    {
+        return Prop.ForAll(
+            Arb.From(Gen.Choose(-100, 100).Select(v => (double)v)),
+            Arb.From(Gen.Choose(-100, 100).Select(v => (double)v)),
+            Arb.From(Gen.Choose(0, 100).Select(v => (double)v)),
+            (manualValue, presetValue, intensity) =>
+            {
+                var manual = new Dictionary<AdjustmentType, double>(EditState.DefaultAdjustments())
+                {
+                    [AdjustmentType.Contrast] = manualValue
+                };
+                var preset = MakePreset((AdjustmentType.Contrast, presetValue));
+
+                var result = PresetBlend.ComputeEffectiveAdjustments(manual, preset, intensity)[AdjustmentType.Contrast];
+                var expected = AdjustmentMath.Clamp(
+                    AdjustmentType.Contrast, manualValue + presetValue * (intensity / 100.0));
+
+                return Math.Abs(result - expected) < 0.0001;
             });
     }
 

@@ -18,13 +18,31 @@
       "name": "highlight-recovery",
       "inputRgb": [220, 220, 220],
       "adjustments": { "Highlights": -25 },
-      "expectedRgb": [201, 201, 201]
+      "expectedRgb": [186, 186, 186]
     },
     {
       "name": "shadow-lift",
       "inputRgb": [32, 32, 32],
       "adjustments": { "Shadows": 30 },
-      "expectedRgb": [54, 54, 54]
+      "expectedRgb": [74, 74, 74]
+    },
+    {
+      "name": "black-point-crush-deepens-darks",
+      "inputRgb": [40, 40, 40],
+      "adjustments": { "BlackPoint": 50 },
+      "expectedRgb": [2, 2, 2]
+    },
+    {
+      "name": "black-point-negative-softens-darks",
+      "inputRgb": [10, 10, 10],
+      "adjustments": { "BlackPoint": -40 },
+      "expectedRgb": [34, 34, 34]
+    },
+    {
+      "name": "vibrance-min-stays-colored",
+      "inputRgb": [200, 120, 120],
+      "adjustments": { "Vibrance": -100 },
+      "expectedRgb": [176, 130, 130]
     }
   ],
   "spatialInvariants": {

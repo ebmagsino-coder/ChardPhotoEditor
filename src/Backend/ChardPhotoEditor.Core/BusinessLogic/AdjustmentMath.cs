@@ -18,12 +18,14 @@ public static class AdjustmentMath
 
     /// <summary>
     /// Clamps a value to the valid range for the given adjustment type. Per BR1.2/BR12.1,
-    /// out-of-range input is always clamped silently — never rejected. PortraitBlur (BR12.2)
-    /// uses [0, 100]; all other types use the standard [-100, 100].
+    /// out-of-range input is always clamped silently — never rejected.
     /// </summary>
     public static double Clamp(AdjustmentType type, double value) => type switch
     {
-        AdjustmentType.PortraitBlur => Math.Clamp(value, PortraitBlurMinValue, PortraitBlurMaxValue),
+        AdjustmentType.PortraitBlur => Math.Clamp(value, 0, 100),
+        AdjustmentType.BlurCenterX => Math.Clamp(value, 0, 100),
+        AdjustmentType.BlurCenterY => Math.Clamp(value, 0, 100),
+        AdjustmentType.NoiseReduction => Math.Clamp(value, 0, 100),
         _ => Math.Clamp(value, MinValue, MaxValue)
     };
 
@@ -33,7 +35,10 @@ public static class AdjustmentMath
 
     public static (double Min, double Max) RangeFor(AdjustmentType type) => type switch
     {
-        AdjustmentType.PortraitBlur => (PortraitBlurMinValue, PortraitBlurMaxValue),
+        AdjustmentType.PortraitBlur => (0, 100),
+        AdjustmentType.BlurCenterX => (0, 100),
+        AdjustmentType.BlurCenterY => (0, 100),
+        AdjustmentType.NoiseReduction => (0, 100),
         _ => (MinValue, MaxValue)
     };
 }
