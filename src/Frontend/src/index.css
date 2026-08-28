@@ -338,6 +338,8 @@ input {
   inset: 0;
   cursor: crosshair;
   z-index: 10;
+  /* Stop the browser from scrolling/zooming the page while dragging the focus point */
+  touch-action: none;
 }
 .blur-focus-point {
   position: absolute;
@@ -368,4 +370,95 @@ input {
   color: var(--danger);
   font-size: 0.85rem;
   line-height: 1.45;
+}
+
+/* ============================================================
+   Mobile / responsive layout
+   ============================================================ */
+
+/* Prevent iOS auto-zoom on focus (any input < 16px triggers it),
+   and stop rubber-band scroll bounce behind the fixed editor. */
+@media (max-width: 768px) {
+  input, select, textarea { font-size: 16px; }
+
+  /* Editor: stack image on top, controls below, instead of side-by-side */
+  .editor-main { flex-direction: column; }
+
+  .canvas-container {
+    padding: 0.75rem;
+    /* Cap the image area so the controls remain reachable without scrolling far */
+    max-height: 55vh;
+  }
+  .canvas-container canvas { max-height: 52vh; }
+
+  .editor-sidebar {
+    width: 100%;
+    border-left: none;
+    border-top: 1px solid var(--border);
+    padding: 1rem;
+    /* Let the panel scroll independently of the image */
+    max-height: 45vh;
+    overflow-y: auto;
+  }
+
+  /* Toolbar wraps and spreads evenly; buttons grow to finger size */
+  .editor-toolbar {
+    gap: 0.4rem;
+    padding: 0.5rem 0.75rem;
+    justify-content: space-between;
+  }
+  .editor-toolbar .edit-controls,
+  .editor-toolbar .export-controls {
+    display: flex;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+  .editor-toolbar button {
+    padding: 0.55rem 0.7rem;
+    font-size: 0.8rem;
+  }
+
+  /* Library: smaller cards, tighter gaps */
+  .library-page { padding: 1rem; }
+  .library-page header { flex-direction: column; align-items: stretch; gap: 0.75rem; }
+  .library-page h1 { font-size: 1.25rem; text-align: center; }
+  .upload-btn { text-align: center; padding: 0.7rem 1rem; }
+  .photo-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.75rem; }
+
+  /* Auth pages fit small screens */
+  .auth-page { margin: 40px 1rem; padding: 1.75rem 1.5rem; max-width: none; }
+
+  /* Bigger tap targets for tabs */
+  .sidebar-tabs .tab { padding: 0.8rem 0; font-size: 0.85rem; }
+
+  /* Preset chips easier to tap */
+  .preset-chip { padding: 0.55rem 0.9rem; font-size: 0.8rem; }
+
+  /* Dark-mode toggle out of the way of the toolbar back button */
+  .dark-mode-toggle { top: 8px; right: 8px; padding: 0.35rem 0.55rem; }
+}
+
+/* Touch devices: fatten the slider thumb and track so they're grabbable
+   regardless of viewport width (covers tablets in landscape too). */
+@media (pointer: coarse) {
+  .lr-track { height: 30px; }
+  .lr-track input[type="range"]::-webkit-slider-thumb {
+    width: 22px; height: 22px; margin-top: -9px;
+  }
+  .lr-track input[type="range"]::-moz-range-thumb {
+    width: 22px; height: 22px;
+  }
+  .lr-value-input { width: 54px; padding: 4px 6px; }
+
+  /* Larger blur focus handle for fingertips */
+  .blur-focus-point { width: 44px; height: 44px; }
+
+  /* Comfortable minimum height on all primary buttons */
+  button { min-height: 40px; }
+}
+
+/* Very small phones */
+@media (max-width: 380px) {
+  .editor-toolbar button { padding: 0.5rem 0.55rem; font-size: 0.72rem; }
+  .photo-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
 }

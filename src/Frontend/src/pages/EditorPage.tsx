@@ -14,41 +14,47 @@ function BlurFocusPoint({ canvasRef, centerX, centerY, onChange }: {
 }) {
   const dragging = useRef(false);
 
-  const getPercent = (e: React.MouseEvent | MouseEvent) => {
+  // Works for both mouse and touch by reading clientX/Y from whichever event fired.
+  const getPercent = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 50, y: 50 };
     const rect = canvas.getBoundingClientRect();
-    const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-    const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+    const x = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    const y = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
     return { x: Math.round(x), y: Math.round(y) };
   };
 
-  const handleMouseDown = (e: React.MouseEvent) => {
+  const handlePointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
     dragging.current = true;
-    const { x, y } = getPercent(e);
+    (e.target as Element).setPointerCapture?.(e.pointerId);
+    const { x, y } = getPercent(e.clientX, e.clientY);
     onChange(x, y);
   };
 
   useEffect(() => {
-    const handleMove = (e: MouseEvent) => {
+    // Pointer events cover mouse, touch, and pen with one code path.
+    const handleMove = (e: PointerEvent) => {
       if (!dragging.current) return;
-      const { x, y } = getPercent(e);
+      e.preventDefault();
+      const { x, y } = getPercent(e.clientX, e.clientY);
       onChange(x, y);
     };
     const handleUp = () => { dragging.current = false; };
-    window.addEventListener('mousemove', handleMove);
-    window.addEventListener('mouseup', handleUp);
+    window.addEventListener('pointermove', handleMove, { passive: false });
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
     return () => {
-      window.removeEventListener('mousemove', handleMove);
-      window.removeEventListener('mouseup', handleUp);
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
     };
   }, [onChange]);
 
   return (
     <div
       className="blur-focus-overlay"
-      onMouseDown={handleMouseDown}
+      onPointerDown={handlePointerDown}
       data-testid="blur-focus-overlay"
     >
       <div

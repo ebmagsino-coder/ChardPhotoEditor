@@ -24,3 +24,6 @@ appsettings.*.local.json
 # OS
 Thumbs.db
 .DS_Store
+
+# TypeScript incremental build cache
+*.tsbuildinfo
