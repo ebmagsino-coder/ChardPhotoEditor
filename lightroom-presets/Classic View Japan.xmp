@@ -23,10 +23,6 @@
     crs:Shadows2012="+18"
     crs:Whites2012="+4"
     crs:Blacks2012="0"
-    crs:HueAdjustmentRed="+4"
-    crs:HueAdjustmentGreen="+8"
-    crs:SaturationAdjustmentRed="+8"
-    crs:SaturationAdjustmentBlue="-8"
     crs:Vibrance="+4"
     crs:Saturation="-8"
     crs:ColorGradeMidtoneHue="44"
@@ -40,8 +36,6 @@
     crs:PostCropVignetteMidpoint="55"
     crs:PostCropVignetteFeather="85"
     crs:PostCropVignetteStyle="Highlight Priority"
-    crs:SharpenRadius="+1.0"
-    crs:LuminanceSmoothing="12"
     crs:ConvertToGrayscale="False">
    <crs:Name>
     <rdf:Alt>

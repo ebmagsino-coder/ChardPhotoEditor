@@ -30,8 +30,6 @@
     crs:PostCropVignetteMidpoint="30"
     crs:PostCropVignetteFeather="80"
     crs:PostCropVignetteStyle="Highlight Priority"
-    crs:SharpenRadius="+1.0"
-    crs:LuminanceSmoothing="12"
     crs:ConvertToGrayscale="True"
     crs:GrayMixerRed="-10"
     crs:GrayMixerOrange="+5"

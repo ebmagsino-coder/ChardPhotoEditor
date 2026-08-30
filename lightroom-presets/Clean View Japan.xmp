@@ -28,17 +28,6 @@
     crs:Dehaze="+15"
     crs:Vibrance="+40"
     crs:Saturation="+15"
-    crs:HueAdjustmentOrange="+10"
-    crs:HueAdjustmentAqua="-15"
-    crs:HueAdjustmentPurple="+20"
-    crs:SaturationAdjustmentRed="+30"
-    crs:SaturationAdjustmentOrange="+40"
-    crs:SaturationAdjustmentAqua="+50"
-    crs:SaturationAdjustmentBlue="+35"
-    crs:SaturationAdjustmentPurple="+45"
-    crs:LuminanceAdjustmentOrange="+15"
-    crs:LuminanceAdjustmentAqua="+20"
-    crs:LuminanceAdjustmentBlue="-10"
     crs:ColorGradeShadowHue="200"
     crs:ColorGradeShadowSat="15"
     crs:ColorGradeHighlightHue="35"
@@ -48,8 +37,6 @@
     crs:GrainAmount="25"
     crs:GrainSize="25"
     crs:GrainFrequency="50"
-    crs:SharpenRadius="+1.0"
-    crs:LuminanceSmoothing="30"
     crs:ConvertToGrayscale="False">
    <crs:Name>
     <rdf:Alt>
